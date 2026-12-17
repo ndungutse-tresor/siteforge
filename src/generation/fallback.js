@@ -1,8 +1,10 @@
 'use strict';
 const { LIMITS } = require('./schema');
+const { SECTOR_COPY } = require('./templates/sector-copy');
 
-// Plain placeholder copy used when no Claude API key is set, so the pipeline still runs.
-// It is deliberately generic; rewrite it in the brief editor before showing a client.
+// Placeholder copy used when no Claude API key is set, so the pipeline still runs. Sector-specific
+// where we have it (English + Kinyarwanda), generic otherwise. It is still a draft: rewrite it in
+// the brief editor before showing a client.
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s);
 
 const T = {
@@ -37,19 +39,34 @@ const T = {
 
 function fallbackContent(brief) {
   const where = [brief.area, brief.district, 'Kigali'].filter(Boolean).join(', ');
+  const copy = SECTOR_COPY[brief.sector];
+  const fillVars = (s) => String(s).replace(/\{name\}/g, brief.business_name).replace(/\{where\}/g, where);
   const content = {};
   for (const l of brief.languages) {
     const t = T[l];
-    // Admin-entered service names are kept as written in every language.
-    const names = (brief.services.length >= 3 ? brief.services : [...brief.services, ...t.defaults]).slice(0, 6);
+    const hasText = copy && (l === 'en' || l === 'rw'); // sector sub/about/why written for en + rw
+    const svcDesc = (s) => (l === 'rw' ? s.rw : l === 'en' ? s.en : t.svc);
+
+    // Services: the admin's own list first; otherwise the sector's services; otherwise generic.
+    let services;
+    if (brief.services.length >= 3) {
+      services = brief.services.map((n) => ({ title: n, description: t.svc }));
+    } else if (copy) {
+      services = [...brief.services.map((n) => ({ title: n, description: t.svc })),
+        ...copy.services.map((s) => ({ title: s.title, description: svcDesc(s) }))];
+    } else {
+      services = [...brief.services, ...t.defaults].map((n) => ({ title: n, description: t.svc }));
+    }
+
+    const sub = hasText ? fillVars(copy.sub[l]) : t.sub(brief, where);
     content[l] = {
       hero_headline: cut(t.head(brief), LIMITS.hero_headline),
-      hero_sub: cut(t.sub(brief, where), LIMITS.hero_sub),
-      about_paragraph: cut(t.about(brief, where), LIMITS.about_paragraph),
-      services: names.slice(0, Math.max(3, names.length)).map((n) => ({ title: cut(n, LIMITS.service_title), description: t.svc })),
-      why_us: t.why,
+      hero_sub: cut(sub, LIMITS.hero_sub),
+      about_paragraph: cut(hasText ? fillVars(copy.about[l]) : t.about(brief, where), LIMITS.about_paragraph),
+      services: services.slice(0, 6).map((s) => ({ title: cut(s.title, LIMITS.service_title), description: cut(s.description, LIMITS.service_description) })),
+      why_us: (hasText ? copy.why[l] : t.why).map((w) => cut(w, LIMITS.why_us_item)),
       cta_text: t.cta,
-      meta_description: cut(`${brief.business_name} – ${t.sub(brief, where)}`, LIMITS.meta_description)
+      meta_description: cut(`${brief.business_name} – ${sub}`, LIMITS.meta_description)
     };
   }
   return { content, source: 'fallback', attempts: 0 };

@@ -405,6 +405,7 @@
     const warnings = r.warnings.length ? h('div', { class: 'stack', style: 'gap:8px' }, r.warnings.map((w) =>
       h('div', { class: 'card row', style: 'padding:10px 14px' }, h('span', { class: 'badge warn' }, 'Check first'), h('span', { class: 'small' }, w)))) : null;
     const savedPlan = r.analysis ? analysisCard(r.analysis, r.checked_at) : null;
+    const planCard = r.builtin_plan ? builtinPlanCard(r.builtin_plan) : null;
 
     if (r.unchecked) {
       panel.append(h('div', { class: 'card empty' }, r.unchecked), savedPlan);
@@ -421,6 +422,18 @@
       Object.entries(SEVERITY_BADGE).filter(([k]) => counts[k]).map(([k, [label, cls]]) => h('span', { class: 'badge ' + cls }, `${counts[k]} ${label.toLowerCase()}`)),
       h('span', { class: 'spacer' }), h('span', { class: 'small muted' }, `From the audit of ${when(r.checked_at)}`));
 
+    const reaudit = h('button', { class: 'btn' }, 'Re-audit now');
+    reaudit.title = 'Check the site again and compare with the last audit';
+    reaudit.onclick = async () => { if (await act(reaudit, () => api('POST', `/api/prospects/${p.id}/audit`, {}), 'Re-audited')) reload(); };
+    const demo = h('button', { class: 'btn primary' }, 'Build a demo site');
+    demo.title = 'Generate a website draft aimed at these problems, then refine and approve it on the Site tab';
+    demo.onclick = async () => {
+      const s = await act(demo, () => api('POST', `/api/prospects/${p.id}/generate`, {}), (v) => `Demo version ${v.version} created`);
+      if (s) go('prospect', { tab: 'site' });
+    };
+    const actions = h('div', { class: 'row', style: 'gap:8px' }, reaudit, demo);
+    const comparison = compareCard(r.comparison);
+
     const list = h('div', { class: 'stack', style: 'gap:10px' }, r.issues.map((x) => h('div', { class: 'card problem sev-' + x.severity },
       h('div', { class: 'row' }, h('span', { class: 'badge ' + SEVERITY_BADGE[x.severity][1] }, SEVERITY_BADGE[x.severity][0]), h('h3', { style: 'margin:0' }, x.problem)),
       h('dl', { class: 'kv' },
@@ -435,13 +448,44 @@
       if (await act(analyze, () => api('POST', `/api/prospects/${p.id}/analyze`, {}), 'AI action plan saved')) reload();
     };
     const aiAction = h('div', { class: 'row ai-action' },
-      h('div', {}, h('h2', { style: 'margin:0' }, 'AI action plan'),
-        h('span', { class: 'small muted' }, 'Recommendations use the latest audit. Verify them before acting.')),
+      h('div', {}, h('h2', { style: 'margin:0' }, 'Action plan'),
+        h('span', { class: 'small muted' }, state.me.features.deepseek
+          ? 'A built-in plan is shown below. DeepSeek can write a deeper version from the latest audit.'
+          : 'The built-in plan below needs no API key. Set DEEPSEEK_API_KEY for a deeper AI version. Verify steps before acting.')),
       analyze);
 
-    panel.append(aiAction, savedPlan, h('div', { class: 'cols wide-left' },
-      h('div', { class: 'stack' }, summary, warnings, list),
+    panel.append(aiAction, savedPlan, planCard, h('div', { class: 'cols wide-left' },
+      h('div', { class: 'stack' }, summary, actions, comparison, warnings, list),
       h('div', { class: 'stack' }, contactCard(p, r, d, reload))));
+  }
+
+  // What the last re-audit changed: problems fixed, newly found, or still present.
+  function compareCard(cmp) {
+    if (!cmp || !cmp.has_previous) return null;
+    const section = (title, items, cls, mark) => items.length ? [h('h3', { style: 'margin:.5em 0 .2em' }, title),
+      h('ul', { class: 'compare' }, items.map((i) => h('li', {}, h('span', { class: 'badge ' + cls }, mark), ' ', i.label)))] : null;
+    const nothing = !cmp.resolved.length && !cmp.added.length;
+    return h('section', { class: 'card stack' },
+      h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, 'Since the last audit'), h('span', { class: 'spacer' }),
+        h('span', { class: 'small muted' }, `vs ${when(cmp.previous_checked_at)}`)),
+      nothing ? h('p', { class: 'muted small' }, 'Nothing was fixed or newly found — the same problems remain.') : null,
+      section('Fixed', cmp.resolved, 'good', '✓'),
+      section('Newly found', cmp.added, 'bad', '✗'),
+      section('Still present', cmp.remaining, 'warn', '•'));
+  }
+
+  // The built-in, rule-based plan (research/fixplan.js). Always available, no API key needed.
+  function builtinPlanCard(report) {
+    return h('section', { class: 'card stack ai-plan' },
+      h('div', { class: 'row' }, h('h2', { style: 'margin:0' }, 'Suggested action plan'), h('span', { class: 'spacer' }),
+        h('span', { class: 'badge good' }, 'Built-in · no API key')),
+      h('p', {}, report.executive_summary),
+      h('ol', { class: 'ai-steps' }, report.steps.map((step) => h('li', {},
+        h('h3', {}, step.title), h('p', { class: 'small' }, step.reason),
+        h('ul', {}, step.actions.map((action) => h('li', {}, action))),
+        h('p', { class: 'small' }, h('b', {}, 'Success check: '), step.success_looks_like)))),
+      report.quick_wins.length ? [h('h3', {}, 'Quick wins'), h('ul', {}, report.quick_wins.map((item) => h('li', {}, item)))] : null,
+      report.questions.length ? [h('h3', {}, 'Questions to confirm'), h('ul', {}, report.questions.map((item) => h('li', {}, item)))] : null);
   }
 
   function analysisCard(analysis, checkedAt) {

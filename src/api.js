@@ -23,8 +23,11 @@ const outreach = require('./outreach/outreach');
 const purge = require('./compliance/purge');
 const { exportProspect, eraseProspect } = require('./compliance/export');
 const { collectForProspect, getResearch } = require('./research/collect');
+const stock = require('./research/stock');
+const websearch = require('./research/websearch');
 const { problemReport } = require('./outreach/problems');
 const aiAnalysis = require('./research/ai-analysis');
+const { buildPlan } = require('./research/fixplan');
 const { classify, KIND_SQL } = require('./research/opportunity');
 const accounts = require('./portal/accounts');
 const portalServices = require('./portal/services');
@@ -157,7 +160,7 @@ route('POST', '/api/logout', async (ctx) => {
 
 const meFor = (ctx) => ({
   username: ctx.admin.username,
-  features: { places: places.enabled(), ai: ai.enabled(), ai_model: ai.MODEL, deepseek: aiAnalysis.enabled(), deepseek_model: aiAnalysis.MODEL, vercel: vercel.enabled() },
+  features: { places: places.enabled(), ai: ai.enabled(), ai_model: ai.MODEL, deepseek: aiAnalysis.enabled(), deepseek_model: aiAnalysis.MODEL, vercel: vercel.enabled(), stock: stock.enabled(), websearch: websearch.enabled() },
   sectors: Object.fromEntries(Object.entries(SECTORS).map(([k, v]) => [k, v.label])),
   templates: Object.fromEntries(Object.entries(THEMES).map(([k, v]) => [k, v.label])),
   stages: STAGES
@@ -442,8 +445,9 @@ route('GET', '/api/prospects/:id/message', async (ctx) => {
 });
 
 route('GET', '/api/prospects/:id/problems', async (ctx) => {
-  const prospectId = (await prospectOr404(id(ctx))).id;
-  return { ...await problemReport(prospectId), analysis: await aiAnalysis.latestAnalysis(prospectId) };
+  const prospect = await prospectOr404(id(ctx));
+  const report = await problemReport(prospect.id);
+  return { ...report, analysis: await aiAnalysis.latestAnalysis(prospect.id), builtin_plan: buildPlan(prospect, report.issues) };
 });
 
 route('POST', '/api/prospects/:id/analyze', async (ctx) => {

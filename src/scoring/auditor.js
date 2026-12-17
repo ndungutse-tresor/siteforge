@@ -6,6 +6,7 @@ const { resolveWebsite } = require('../prospecting/places');
 const S = require('./signals');
 const { score } = require('./score');
 const { robotsAllows, UA } = require('./robots');
+const { websiteProblemKeys } = require('../outreach/problem-keys');
 
 // Some small Rwandan hosts take 10+ s to answer; 20 s avoids calling a slow site dead.
 const PAGE_TIMEOUT_MS = 20000;
@@ -241,6 +242,8 @@ async function inspect(rawUrl, { name } = {}) {
   if (!S.hasContactInfo(html)) signals.no_contact = true;
   out.cms_detected = S.detectCms(html);
   out.website_status = 'live';
+  // Keep what this page tells us (photos, facts, contacts) so a demo can reuse it without re-fetching.
+  try { out.page = require('../research/collect').extractFromHtml(html, out.final_url, name); } catch (e) { /* non-fatal */ }
   return out;
 }
 
@@ -252,7 +255,8 @@ async function auditProspect(prospectId) {
   const site = await resolveWebsite(p);
   const r = await inspect(site.url, { name: p.name });
   const s = score(r.signals, p.sector);
-  const signals = { ...r.signals, website_source: site.source, notes: r.notes, raw: s.raw, wtp: s.wtp };
+  const signals = { ...r.signals, website_source: site.source, notes: r.notes, raw: s.raw, wtp: s.wtp,
+    problem_keys: websiteProblemKeys(r.website_status, r.signals), page: r.page || undefined };
 
   await tx(async () => {
     await db.run(`INSERT INTO audits (prospect_id, http_status, final_url, has_https, is_mobile_friendly, load_ms,
