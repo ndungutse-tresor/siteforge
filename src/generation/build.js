@@ -18,6 +18,7 @@ async function buildFiles({ prospectId, brief, content, preview }) {
   const files = {};
   for (const lang of brief.languages) files[pageFor(brief, lang)] = renderSitePage({ brief, content, lang, preview });
   for (const p of brief.photos || []) {
+    if (/^https?:\/\//i.test(p)) continue; // collected URL: referenced directly, nothing to bundle
     const img = await photos.readPhoto(prospectId, p);
     if (img) files[`img/${p}`] = img.buffer;
   }

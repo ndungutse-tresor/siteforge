@@ -3,6 +3,9 @@ const { db } = require('../core/db');
 const { robotsAllows, UA } = require('../scoring/robots');
 const { normalizeUrl } = require('../scoring/auditor');
 const { mentionsName, nameTokens } = require('../scoring/signals');
+const wikidata = require('./wikidata');
+const stock = require('./stock');
+const websearch = require('./websearch');
 
 // Collects what we need to build a business its site, from sources we may store:
 // its OpenStreetMap entry (ODbL) and its own website. Never from Google (see places.js).
@@ -10,8 +13,8 @@ const { mentionsName, nameTokens } = require('../scoring/signals');
 const OSM_API = 'https://api.openstreetmap.org/api/0.6';
 const TIMEOUT_MS = 20000;
 const MAX_BODY = 1024 * 1024;
-const MAX_EXTRA_PAGES = 2;
-const EXTRA_PAGE_RE = /about|services?|what-we-do|menu|rooms?|contact|abo-turi-bo|serivisi|ibyerekeye|a-propos|nous-contacter/i;
+const MAX_EXTRA_PAGES = 6;
+const EXTRA_PAGE_RE = /about|services?|what-we-do|menu|rooms?|accommodation|gallery|photos?|team|staff|portfolio|projects?|products?|booking|events?|weddings?|dining|offers|our-work|abo-turi-bo|serivisi|ibyerekeye|amafoto|a-propos|galerie|nous-contacter|contact/i;
 
 // ---------- small helpers ----------
 const uniq = (arr) => [...new Set(arr.map((s) => String(s).trim()).filter(Boolean))];
@@ -79,6 +82,24 @@ function meta(html, name) {
   const tag = String(html).match(re)?.[0];
   const c = tag?.match(/content=["']([^"']*)["']/i)?.[1];
   return c ? text(c) : '';
+}
+
+// Photos from the business's own site, so a demo can show real pictures. We take the social-share
+// image and the page's <img> tags (including lazy-loaded data-src), as absolute URLs. Logos, icons,
+// spacers and SVGs are skipped. These are the business's own photos, used for a preview; the admin
+// uploads final images before publishing.
+const NOT_A_PHOTO = /logo|icon|sprite|favicon|avatar|flag|badge|placeholder|loader|spinner|pixel|blank|spacer|\b1x1\b|data:|\.svg(\?|$)/i;
+function findImages(html, pageUrl, ogImage) {
+  const out = [];
+  const push = (src) => {
+    if (!src || NOT_A_PHOTO.test(src)) return;
+    let abs;
+    try { abs = new URL(decodeEntities(src), pageUrl || undefined).href; } catch (e) { return; }
+    if (/^https?:/i.test(abs) && !NOT_A_PHOTO.test(abs)) out.push(abs);
+  };
+  if (ogImage) push(ogImage);
+  for (const m of String(html).matchAll(/<img\b[^>]*?\b(?:data-src|src)=["']([^"']+)["']/gi)) push(m[1]);
+  return uniq(out).slice(0, 10);
 }
 
 // ---------- OpenStreetMap ----------
@@ -177,6 +198,7 @@ function extractFromHtml(html, pageUrl = '', name = '') {
     .filter((s) => s.length >= 4 && s.length <= 60);
   const onServicesPage = /service|serivisi|what-we-do|menu|rooms?/i.test(pageUrl);
   const hrefs = [...String(html).matchAll(/href=["'](tel:|mailto:)([^"']+)["']/gi)].map((m) => decodeEntities(m[2]));
+  const ogImage = meta(html, 'og:image') || '';
   return {
     title: text(String(html).match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ''),
     description: meta(html, 'description') || meta(html, 'og:description'),
@@ -187,7 +209,8 @@ function extractFromHtml(html, pageUrl = '', name = '') {
     hours: findHours(all),
     address: findStreetAddress(all),
     socials: findSocials(html),
-    image: meta(html, 'og:image') || ''
+    image: ogImage,
+    images: findImages(html, pageUrl, ogImage)
   };
 }
 
@@ -237,12 +260,13 @@ async function fromWebsite(rawUrl, name) {
 
   const merged = { socials: {} };
   for (const p of pages) {
-    for (const k of ['about', 'services', 'phones', 'emails', 'hours']) merged[k] = uniq([...(merged[k] || []), ...p[k]]);
+    for (const k of ['about', 'services', 'phones', 'emails', 'hours', 'images']) merged[k] = uniq([...(merged[k] || []), ...p[k]]);
     for (const k of ['title', 'description', 'address', 'image']) merged[k] ||= p[k];
     merged.socials = { ...p.socials, ...merged.socials };
   }
   merged.services = merged.services.slice(0, 12);
   merged.about = merged.about.slice(0, 3);
+  merged.images = merged.images.slice(0, 8);
   return { found: merged, pages: pages.map((p) => p.url) };
 }
 
@@ -277,7 +301,8 @@ function combine(prospect, osm, site) {
     address: o.address || w.address || '',
     socials: { ...(w.socials || {}), ...(o.socials || {}) },
     site_title: w.title || '',
-    site_image: w.image || ''
+    site_image: w.image || '',
+    images: uniq([w.image || '', ...(w.images || [])].filter(Boolean)).slice(0, 8)
   };
 }
 
@@ -294,6 +319,47 @@ function completeness(found, prospect = {}) {
     email: Boolean(f.emails?.length)
   };
   return { have, percent: Math.round((NEEDS.filter((k) => have[k]).length / NEEDS.length) * 100) };
+}
+
+// Card-free enrichment: fill gaps in `found` from free sources. Each step is best-effort and
+// records what it did (or why it failed) in `sources`, so nothing here can fail a collection.
+async function enrich(p, found, sources) {
+  const query = `${p.name} ${p.district || ''} Kigali Rwanda`.replace(/\s+/g, ' ').trim();
+
+  try {
+    const wd = await wikidata.lookup(p.name);
+    const got = Boolean(wd.images.length || wd.website || wd.description);
+    sources.push({ name: 'Wikidata', url: wd.label || p.name, ok: got, note: got ? null : 'No matching entry' });
+    if (!found.description && wd.description) found.description = wd.description;
+    if (wd.images.length) found.images = uniq([...found.images, ...wd.images]).slice(0, 8);
+    if (!found.website_guess && !p.website_url && wd.website) found.website_guess = wd.website;
+  } catch (e) { sources.push({ name: 'Wikidata', ok: false, note: e.message }); }
+
+  // Google Programmable Search (free, card-free): find photos, and a website if we have none.
+  if (websearch.enabled()) {
+    if (found.images.length < 3) {
+      try {
+        const imgs = await websearch.images(query);
+        if (imgs.length) found.images = uniq([...found.images, ...imgs]).slice(0, 8);
+        sources.push({ name: 'Google Search (images)', ok: imgs.length > 0, note: imgs.length ? null : 'No images found' });
+      } catch (e) { sources.push({ name: 'Google Search (images)', ok: false, note: e.message }); }
+    }
+    if (!p.website_url && !found.website_guess) {
+      try {
+        const site = await websearch.findWebsite(query);
+        if (site) { found.website_guess = site; sources.push({ name: 'Google Search (website)', url: site, ok: true }); }
+      } catch (e) { sources.push({ name: 'Google Search (website)', ok: false, note: e.message }); }
+    }
+  }
+
+  // Last resort: royalty-free sector stock photos so a demo is never without pictures.
+  if (!found.images.length && stock.enabled()) {
+    try {
+      const imgs = await stock.photos(p.sector);
+      if (imgs.length) { found.images = imgs; found.stock_images = true; }
+      sources.push({ name: `Stock photos (${stock.provider()})`, ok: imgs.length > 0, note: imgs.length ? 'Generic - replace before publishing' : 'None found' });
+    } catch (e) { sources.push({ name: 'Stock photos', ok: false, note: e.message }); }
+  }
 }
 
 async function collectForProspect(prospectId) {
@@ -318,6 +384,7 @@ async function collectForProspect(prospectId) {
   const site = readable ? await attempt('Website', p.website_url, (u) => fromWebsite(u, p.name)) : null;
 
   const found = combine(p, osm, site);
+  await enrich(p, found, sources);
   const data = { found, sources, completeness: completeness(found, p) };
   await db.run(`INSERT INTO research (prospect_id, collected_at, data) VALUES (?, now(), ?)
     ON CONFLICT (prospect_id) DO UPDATE SET collected_at = excluded.collected_at, data = excluded.data`, p.id, JSON.stringify(data));
@@ -329,7 +396,29 @@ async function getResearch(prospectId) {
   return r ? { collected_at: r.collected_at, ...JSON.parse(r.data) } : null;
 }
 
+// What the audit already extracted from the business's home page (auditor.js stores it in the audit
+// signals), shaped like collect's `found`. Lets a demo show real photos and facts from the audit
+// alone, before anyone runs a full collection.
+async function auditPageFound(prospectId) {
+  const a = await db.get('SELECT signals FROM audits WHERE prospect_id = ? ORDER BY checked_at DESC, id DESC LIMIT 1', prospectId);
+  if (!a) return null;
+  let sig = {};
+  try { sig = JSON.parse(a.signals || '{}'); } catch (e) { return null; }
+  const pg = sig.page;
+  if (!pg) return null;
+  return {
+    description: pg.description || '', about: pg.about || [], services: pg.services || [], facts: [],
+    hours: pg.hours || [], phones: pg.phones || [], emails: pg.emails || [], address: pg.address || '',
+    socials: pg.socials || {}, site_title: pg.title || '', site_image: pg.image || '', images: pg.images || []
+  };
+}
+
+// The richest info we have for a prospect: a full collection if it was run, else the audit's page.
+async function bestFound(prospectId) {
+  return (await getResearch(prospectId))?.found || (await auditPageFound(prospectId)) || null;
+}
+
 module.exports = {
-  collectForProspect, getResearch, extractFromHtml, factsFromOsmTags, findPhones, findEmails, findHours,
-  findStreetAddress, combine, completeness, usableEmails, NEEDS
+  collectForProspect, getResearch, bestFound, auditPageFound, extractFromHtml, factsFromOsmTags,
+  findPhones, findEmails, findHours, findStreetAddress, findImages, combine, completeness, usableEmails, NEEDS
 };

@@ -5,6 +5,7 @@ const { normalizeUrl } = require('../scoring/auditor');
 const { getResearch, usableEmails } = require('../research/collect');
 const { whatsappDigits } = require('../generation/brief');
 const { optOutLine, DoNotContactError } = require('./outreach');
+const { websiteProblemKeys } = require('./problem-keys');
 
 // Turns an audit into what a business owner understands: each problem, what it costs them,
 // what would fix it, and the evidence behind it. Used by the admin before deciding to contact them.
@@ -160,14 +161,7 @@ async function diagnose(prospect) {
     tech: (notes.find((n) => /^Obsolete:/.test(n)) || '').replace(/^Obsolete:\s*/, '') || 'old code'
   };
 
-  const keys = [];
-  if (PROBLEMS[status]) keys.push(status);
-  else if (/^http-\d+$/.test(status)) keys.push('http_error');
-  if (status === 'live' || status === 'taken-over') {
-    for (const k of ['not_mobile', 'no_https', 'no_contact', 'slow', 'old_copyright', 'obsolete_tech']) {
-      if (signals[k] && !(status === 'taken-over' && k === 'no_https')) keys.push(k);
-    }
-  }
+  const keys = websiteProblemKeys(status, signals);
   // An email on the business's own dead domain will bounce.
   const found = (await getResearch(prospect.id))?.found;
   const emails = [prospect.contact_email, ...(found?.emails || []), ...(found?.dropped_emails || [])].filter(Boolean);
@@ -274,6 +268,50 @@ function warningsFor(prospect, d, contacts) {
   return out;
 }
 
+// A human label for a problem key, for the "since last audit" comparison.
+function keyLabel(key, vars) {
+  if (key === 'dead_email') return 'Dead business email';
+  return PROBLEMS[key] ? fill(PROBLEMS[key].problem, vars) : key;
+}
+
+// The problem keys an audit row implies. New audits store them (auditor.js); older audits are
+// reconstructed from their signals, with the website_status inferred as closely as possible.
+function auditProblemKeys(audit) {
+  let sig = {};
+  try { sig = JSON.parse(audit.signals || '{}'); } catch (e) { /* keep empty */ }
+  if (Array.isArray(sig.problem_keys)) return sig.problem_keys;
+  let status = 'live';
+  if (sig.facebook_only) status = 'social-only';
+  else if (sig.dns_dead) status = 'dns-dead';
+  else if (sig.taken_over) status = 'taken-over';
+  else if (sig.parked) status = 'parked';
+  else if (sig.no_website) status = 'none';
+  else if (audit.has_ssl_error) status = 'ssl-error';
+  else if (sig.http_error && audit.http_status >= 400) status = `http-${audit.http_status}`;
+  else if (!audit.http_status) status = 'unreachable';
+  return websiteProblemKeys(status, sig);
+}
+
+// Compares the two most recent audits so the admin sees what a re-audit changed.
+// Returns { has_previous:false } until a prospect has been audited at least twice.
+async function auditComparison(prospect) {
+  const rows = await db.all('SELECT * FROM audits WHERE prospect_id = ? ORDER BY checked_at DESC, id DESC LIMIT 2', prospect.id);
+  if (rows.length < 2) return { has_previous: false };
+  const [curr, prev] = rows;
+  const currKeys = new Set(auditProblemKeys(curr));
+  const prevKeys = new Set(auditProblemKeys(prev));
+  const vars = { domain: hostOf(prospect.website_url) || 'your domain', code: curr.http_status || '', seconds: null, year: null, tech: null };
+  const label = (k) => ({ key: k, label: keyLabel(k, vars) });
+  return {
+    has_previous: true,
+    checked_at: curr.checked_at,
+    previous_checked_at: prev.checked_at,
+    resolved: [...prevKeys].filter((k) => !currKeys.has(k)).map(label),
+    remaining: [...currKeys].filter((k) => prevKeys.has(k)).map(label),
+    added: [...currKeys].filter((k) => !prevKeys.has(k)).map(label)
+  };
+}
+
 async function problemReport(prospectId) {
   const p = await db.get('SELECT * FROM prospects WHERE id = ?', prospectId);
   if (!p) throw Object.assign(new Error('Prospect not found'), { status: 404 });
@@ -281,7 +319,8 @@ async function problemReport(prospectId) {
   const contacts = await contactOptions(p);
   const messages = d.issues.length && !p.do_not_contact
     ? { en: composeProblemMessage(p, d.issues, 'en'), rw: composeProblemMessage(p, d.issues, 'rw') } : null;
-  return { ...d, contacts, messages, warnings: warningsFor(p, d, contacts), do_not_contact: Boolean(p.do_not_contact) };
+  return { ...d, contacts, messages, warnings: warningsFor(p, d, contacts),
+    comparison: await auditComparison(p), do_not_contact: Boolean(p.do_not_contact) };
 }
 
-module.exports = { PROBLEMS, diagnose, contactOptions, composeProblemMessage, problemReport };
+module.exports = { PROBLEMS, diagnose, contactOptions, composeProblemMessage, problemReport, auditProblemKeys, auditComparison };

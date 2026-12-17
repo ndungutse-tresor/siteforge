@@ -31,6 +31,12 @@ module.exports = {
   MOMO_MERCHANT_NAME: env('MOMO_MERCHANT_NAME'),
   ADVANCE_PERCENT: Math.min(100, Math.max(1, Number(env('ADVANCE_PERCENT', '50')) || 50)),
   GOOGLE_PLACES_API_KEY: env('GOOGLE_PLACES_API_KEY'),
+  // Card-free enrichment for demos (all optional). Pixabay/Pexels: free stock photos. Google
+  // Programmable Search (Custom Search JSON API): free 100 searches/day, no billing card.
+  PIXABAY_API_KEY: env('PIXABAY_API_KEY'),
+  PEXELS_API_KEY: env('PEXELS_API_KEY'),
+  GOOGLE_CSE_KEY: env('GOOGLE_CSE_KEY'),
+  GOOGLE_CSE_CX: env('GOOGLE_CSE_CX'),
   ANTHROPIC_API_KEY: env('ANTHROPIC_API_KEY'),
   DEEPSEEK_API_KEY: env('DEEPSEEK_API_KEY'),
   VERCEL_TOKEN: env('VERCEL_TOKEN'),

@@ -109,6 +109,8 @@ td.why { white-space: normal; min-width: 200px; font-size: 13px; color: var(--in
 .ai-plan .ai-steps h3 { margin: 0 0 4px; }
 .ai-plan .ai-steps p { margin: 5px 0; }
 .ai-plan .ai-steps ul { margin: 6px 0; padding-left: 20px; }
+ul.compare { list-style: none; margin: 4px 0; padding: 0; }
+ul.compare li { padding: 3px 0; font-size: 14px; }
 
 /* ---------- small screens: sidebar becomes a top bar ---------- */
 @media (max-width: 900px) {
